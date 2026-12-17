@@ -18,7 +18,7 @@ binmode(STDOUT, ":utf8");
 #
 # GIT_PROMPT_PATH="$HOME/github/perl-git-prompt/git-prompt.pl"
 # if [[ "$PS1" != *"$GIT_PROMPT_PATH"* ]]; then
-#     export PS1="\$($GIT_PROMPT_PATH)"$PS1
+#     PS1="\$(\"$GIT_PROMPT_PATH\")$PS1"
 # fi
 ################################################################
 
