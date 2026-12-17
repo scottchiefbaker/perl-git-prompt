@@ -82,6 +82,26 @@ sub run_script {
 }
 
 ###################################################################
+# sanitize_for_terminal
+###################################################################
+
+{
+	ok(!defined(sanitize_for_terminal(undef)), 'sanitize: undef stays undef');
+	is(sanitize_for_terminal('master'), 'master', 'sanitize: plain branch unchanged');
+	is(sanitize_for_terminal("caf\x{e9}"), "caf\x{e9}", 'sanitize: accented letter preserved');
+	is(sanitize_for_terminal("\x{65e5}\x{672c}"), "\x{65e5}\x{672c}", 'sanitize: CJK preserved');
+	is(sanitize_for_terminal("a\x1b[31mb"), 'a?[31mb', 'sanitize: ESC replaced');
+	is(sanitize_for_terminal("a\x07b\x0bc\rd\ne\tf\x00g\x7fh"), 'a?b?c?d?e?f?g?h', 'sanitize: ASCII controls replaced');
+	is(sanitize_for_terminal("a\x{85}b\x{9b}c\x{9f}d"), 'a?b?c?d', 'sanitize: C1 controls replaced');
+	is(sanitize_for_terminal("a\x{202e}b\x{2066}c\x{200f}d\x{61c}e\x{200e}f"), 'a?b?c?d?e?f', 'sanitize: BiDi controls replaced');
+
+	my $once = sanitize_for_terminal("a\x1bb\x{202e}c");
+	is($once, 'a?b?c', 'sanitize: mixed controls replaced');
+	is(sanitize_for_terminal($once), $once, 'sanitize: idempotent');
+	is(sanitize_for_terminal("\x1b\x07"), '??', 'sanitize: all-control string stays non-empty');
+}
+
+###################################################################
 # find_gitdir
 ###################################################################
 
@@ -209,6 +229,26 @@ sub run_script {
 	$i = in_dir($rebase_wt, sub { get_git_info() });
 	ok(!$i->{rebasing}, 'get_git_info: linked worktree without rebase is not rebasing');
 
+	# Control/BiDi characters in branch names. ASCII controls cannot be created
+	# via git (check-ref-format rejects them, and a crafted .git/HEAD makes
+	# porcelain report "(unknown)"), but bytes >= 0x80 are git-legal: a branch
+	# containing U+202E (bytes E2 80 AE) is happily created and reported raw.
+	my $bidi_repo = new_repo();
+	git($bidi_repo, 'checkout', '-q', '-b', "fix\xe2\x80\xaetxt");
+	$i = in_dir($bidi_repo, sub { get_git_info() });
+	is($i->{branch}, 'fix?txt', 'get_git_info: BiDi control in branch name replaced with ?');
+
+	# rebase-merge/head-name is read by the script itself, never validated by
+	# git, so a crafted repo can put a full ESC sequence there.
+	my $evil_hn = new_repo();
+	git($evil_hn, 'checkout', '-q', '--detach');
+	make_path("$evil_hn/.git/rebase-merge");
+	open $fh, '>', "$evil_hn/.git/rebase-merge/head-name" or die $!;
+	print $fh "refs/heads/evil\x1b]52;c;SGVsbG8=\x07pwn\n";
+	close $fh;
+	$i = in_dir($evil_hn, sub { get_git_info() });
+	is($i->{branch}, 'evil?]52;c;SGVsbG8=?pwn', 'get_git_info: escape sequence in head-name replaced with ?');
+
 	# Ahead and behind of upstream, including diverged
 	my $up = tempdir(CLEANUP => 1) . "/up.git";
 	git(tempdir(CLEANUP => 1), 'init', '-q', '--bare', $up);
@@ -269,6 +309,41 @@ sub run_script {
 		run_script($repo);
 	};
 	like($empty_env, qr/\e\[/, 'script: empty NO_COLOR does not disable color');
+
+	# Sanitization end to end. --no-color means any ESC in the output can only
+	# have come from the branch name, not from color().
+	my $bidi_prompt_repo = new_repo();
+	git($bidi_prompt_repo, 'checkout', '-q', '-b', "fix\xe2\x80\xaetxt");
+	is(run_script($bidi_prompt_repo, '--no-color'), "Git Branch: (fix?txt) \n", 'script: BiDi control in branch shown as ?');
+	like(run_script($bidi_prompt_repo, '--json'), qr/"branch":"fix\?txt"/, 'script: --json branch is sanitized too');
+
+	my $evil_hn_repo = new_repo();
+	git($evil_hn_repo, 'checkout', '-q', '--detach');
+	make_path("$evil_hn_repo/.git/rebase-merge");
+	open my $evil_fh, '>', "$evil_hn_repo/.git/rebase-merge/head-name" or die $!;
+	print $evil_fh "refs/heads/evil\x1b]52;c;SGVsbG8=\x07pwn\n";
+	close $evil_fh;
+	my $evil_out = run_script($evil_hn_repo, '--no-color');
+	is($evil_out, "Git Branch: (evil?]52;c;SGVsbG8=?pwn) \n", 'script: head-name escape sequence shown as ?');
+	unlike($evil_out, qr/\x1b/, 'script: no ESC from head-name in prompt output');
+
+	# The warn path speaks git's first error line to STDERR. A stub git first
+	# on PATH fakes a failure whose message carries ESC, BEL, and the UTF-8
+	# bytes of U+202E (avoiding the "not a git repository" wording, which the
+	# script treats as the silent no-repo case).
+	my $stubbin = tempdir(CLEANUP => 1);
+	open my $stub_fh, '>', "$stubbin/git" or die $!;
+	print $stub_fh "#!/bin/sh\nprintf 'fatal: bad \\033]52;c;AAAA\\007 \\342\\200\\256junk\\n'\nexit 1\n";
+	close $stub_fh;
+	chmod 0755, "$stubbin/git" or die $!;
+
+	my $warn_out = do {
+		local $ENV{PATH} = "$stubbin:$ENV{PATH}";
+		run_script($repo);
+	};
+	like($warn_out, qr/^git-prompt: fatal: bad \?\]52;c;AAAA\? \?junk$/m, 'script: git error line is sanitized before warn');
+	unlike($warn_out, qr/\x1b/, 'script: warn output contains no ESC');
+	unlike($warn_out, qr/\xe2\x80\xae/, 'script: warn output contains no BiDi bytes');
 }
 
 chdir($orig_cwd);

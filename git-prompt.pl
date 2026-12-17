@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use v5.16;
 use Cwd qw(getcwd);
-use Encode qw(decode);
+use Encode qw(decode encode);
 
 binmode(STDOUT, ":utf8");
 
@@ -175,6 +175,22 @@ sub color {
 
 ###################################################
 
+# Replace terminal-hostile characters in untrusted text with "?". Branch names
+# and git error lines can come from a crafted repository (a tarball's
+# rebase-merge/head-name, a git-legal branch containing U+202E, a path in a
+# fatal: message) and are printed to the terminal every prompt, so ESC
+# sequences (e.g. OSC 52 clipboard writes), CR/LF prompt spoofing, and BiDi
+# reordering must not survive. Must run on a *decoded* character string
+# (after decode('UTF-8', ...)) so the C1 range and \p{Bidi_Control} match
+# codepoints, not UTF-8 bytes. Never apply to the assembled prompt: color()
+# emits ESC and \x01/\x02 deliberately.
+sub sanitize_for_terminal {
+	my ($s) = @_;
+	return $s unless defined $s;
+	$s =~ s/[\x00-\x1F\x7F-\x9F\p{Bidi_Control}]/?/g;
+	return $s;
+}
+
 sub get_git_info {
 	my $ret = {};
 	# Init some variables
@@ -208,6 +224,10 @@ sub get_git_info {
 		# dumps a usage screenful).
 		my ($err) = split(/\n/, $out);
 		$err = "git status failed (exit " . ($? >> 8) . ")" unless defined($err) && length($err);
+		# $out is still raw bytes here (the decode below only runs on success), so
+		# decode before sanitizing, then encode back: STDERR has no :utf8 layer,
+		# and warning with wide characters directly adds "Wide character" noise.
+		$err = encode('UTF-8', sanitize_for_terminal(decode('UTF-8', $err)));
 		warn "git-prompt: $err\n";
 		return 0;
 	}
@@ -226,7 +246,7 @@ sub get_git_info {
 			if ($head eq '(detached)') {
 				$ret->{'branch'} = "DETACHED_HEAD";
 			} else {
-				$ret->{'branch'} = $head;
+				$ret->{'branch'} = sanitize_for_terminal($head);
 			}
 		} elsif ($line =~ /^# branch\.ab \+(\d+) -(\d+)$/) {
 			my ($ahead, $behind) = ($1, $2);
@@ -303,7 +323,7 @@ sub get_git_info {
 			$head_name =~ s{^refs/heads/}{};
 			# Same raw-byte situation as the status output above
 			$head_name = decode('UTF-8', $head_name);
-			$ret->{'branch'} = $head_name;
+			$ret->{'branch'} = sanitize_for_terminal($head_name);
 		}
 	}
 
