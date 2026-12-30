@@ -104,7 +104,11 @@ sub main {
 				}
 
 				if ($i->{'behind'}) {
-					print $BEHIND_COLOR . ($i->{'ahead'} ? " " : "") . "-" . $i->{'behind'};
+					my $ahead_sep = '';
+					if ($i->{'ahead'}) {
+						$ahead_sep = " ";
+					}
+					print $BEHIND_COLOR . $ahead_sep . "-" . $i->{'behind'};
 				}
 			}
 
@@ -138,7 +142,10 @@ sub main {
 				my $merge_symbol = "\x{21C4}";
 
 				# Space it away from any numbers, unless it's alone in the bracket
-				my $sep = ($i->{'dirty'} || $i->{'position'}) ? " " : "";
+				my $sep = '';
+				if ($i->{'dirty'} || $i->{'position'}) {
+					$sep = " ";
+				}
 
 				print $MERGE_COLOR . $sep . $merge_symbol . $count;
 			}
@@ -186,7 +193,9 @@ sub color {
 # emits ESC and \x01/\x02 deliberately.
 sub sanitize_for_terminal {
 	my ($s) = @_;
-	return $s unless defined $s;
+	if (!defined($s)) {
+		return $s;
+	}
 	$s =~ s/[\x00-\x1F\x7F-\x9F\p{Bidi_Control}]/?/g;
 	return $s;
 }
@@ -213,9 +222,15 @@ sub get_git_info {
 		# check: git couldn't be executed at all (missing binary: $? == -1,
 		# or the shell's command-not-found 127), or git's own no-repo /
 		# no-work-tree fatal (exit 128).
-		return 0 if $? == -1;
-		return 0 if ($? >> 8) == 127;
-		return 0 if $out =~ /not a git repository|must be run in a work tree/i;
+		if ($? == -1) {
+			return 0;
+		}
+		if (($? >> 8) == 127) {
+			return 0;
+		}
+		if ($out =~ /not a git repository|must be run in a work tree/i) {
+			return 0;
+		}
 
 		# Anything else (git too old for --porcelain=v2 / --no-optional-locks,
 		# dubious ownership, corrupt index) used to look identical to "no
@@ -223,7 +238,9 @@ sub get_git_info {
 		# line so the user knows why (first line only: an unknown option
 		# dumps a usage screenful).
 		my ($err) = split(/\n/, $out);
-		$err = "git status failed (exit " . ($? >> 8) . ")" unless defined($err) && length($err);
+		if (!(defined($err) && length($err))) {
+			$err = "git status failed (exit " . ($? >> 8) . ")";
+		}
 		# $out is still raw bytes here (the decode below only runs on success), so
 		# decode before sanitizing, then encode back: STDERR has no :utf8 layer,
 		# and warning with wide characters directly adds "Wide character" noise.
@@ -268,8 +285,12 @@ sub get_git_info {
 			# Build the position string from the nonzero parts
 			if ($ahead || $behind) {
 				my @pos;
-				push @pos, "+$ahead"  if $ahead;
-				push @pos, "-$behind" if $behind;
+				if ($ahead) {
+					push @pos, "+$ahead";
+				}
+				if ($behind) {
+					push @pos, "-$behind";
+				}
 				$ret->{'position'} = join(" ", @pos);
 			}
 		# Ordinary changed (1) and rename/copy (2) entries: "XY" is index + worktree status
@@ -359,12 +380,17 @@ sub get_git_info {
 sub find_gitdir {
 	my $dir = getcwd();
 
-	return undef unless defined($dir);
+	if (!defined($dir)) {
+		return undef;
+	}
 
 	# If GIT_DIR is set, git itself is using it, so it is the real git dir
 	if (defined($ENV{GIT_DIR}) && length($ENV{GIT_DIR})) {
 		my $gitdir = $ENV{GIT_DIR};
-		return ($gitdir =~ m{^/}) ? $gitdir : "$dir/$gitdir";
+		if ($gitdir =~ m{^/}) {
+			return $gitdir;
+		}
+		return "$dir/$gitdir";
 	}
 
 	while (1) {
@@ -377,25 +403,39 @@ sub find_gitdir {
 
 		# Linked worktree or submodule: .git is a file with "gitdir: <path>"
 		if (-f $dot_git) {
-			open(my $fh, '<', $dot_git) or return undef;
+			my $fh;
+			if (!open($fh, '<', $dot_git)) {
+				return undef;
+			}
 			my $line = <$fh>;
 			close($fh);
 
-			return undef unless defined($line);
+			if (!defined($line)) {
+				return undef;
+			}
 			chomp($line);
 
 			if ($line =~ /^gitdir:\s*(.+)$/) {
 				my $gitdir = $1;
 				# Absolute in linked worktrees, relative in submodules
-				return ($gitdir =~ m{^/}) ? $gitdir : "$dir/$gitdir";
+				if ($gitdir =~ m{^/}) {
+					return $gitdir;
+				}
+				return "$dir/$gitdir";
 			}
 			return undef;
 		}
 
 		# No .git here: walk up one level
-		last if $dir eq '/';
-		$dir =~ s{/[^/]+$}{} or last;
-		$dir = '/' if $dir eq '';
+		if ($dir eq '/') {
+			last;
+		}
+		if (!($dir =~ s{/[^/]+$}{})) {
+			last;
+		}
+		if ($dir eq '') {
+			$dir = '/';
+		}
 	}
 
 	return undef;
