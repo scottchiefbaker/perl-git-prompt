@@ -224,6 +224,32 @@ sub run_script {
 	is($i->{branch}, 'master', 'get_git_info: restores branch name during rebase');
 	is($i->{merge_conflict}, 1, 'get_git_info: reports conflicts during rebase');
 
+	# Same conflicting rebase via the legacy --apply backend, which records
+	# the branch in rebase-apply/head-name instead of rebase-merge/head-name.
+	git($rebase, 'rebase', '--abort');
+	git($rebase, 'checkout', '-q', 'topic');
+	`cd '$rebase' && git -c user.name=t -c user.email=t\@t rebase --apply master >/dev/null 2>&1`;
+	$i = in_dir($rebase, sub { get_git_info() });
+	is($i->{rebasing}, 1, 'get_git_info: detects rebase --apply in progress');
+	is($i->{branch}, 'topic', 'get_git_info: restores branch name during rebase --apply');
+	is($i->{merge_conflict}, 1, 'get_git_info: reports conflicts during rebase --apply');
+
+	# A rebase that started from a detached HEAD has no branch to restore:
+	# both backends write the literal "detached HEAD" to head-name, and the
+	# DETACHED_HEAD sentinel must survive instead of leaking that string.
+	git($rebase, 'rebase', '--abort');
+	git($rebase, 'checkout', '-q', '--detach', 'topic');
+	`cd '$rebase' && git -c user.name=t -c user.email=t\@t rebase --apply master >/dev/null 2>&1`;
+	$i = in_dir($rebase, sub { get_git_info() });
+	is($i->{rebasing}, 1, 'get_git_info: detects detached rebase --apply in progress');
+	is($i->{branch}, 'DETACHED_HEAD', 'get_git_info: detached rebase --apply keeps DETACHED_HEAD sentinel');
+
+	git($rebase, 'rebase', '--abort');
+	`cd '$rebase' && git -c user.name=t -c user.email=t\@t rebase master >/dev/null 2>&1`;
+	$i = in_dir($rebase, sub { get_git_info() });
+	is($i->{rebasing}, 1, 'get_git_info: detects detached rebase in progress');
+	is($i->{branch}, 'DETACHED_HEAD', 'get_git_info: detached rebase keeps DETACHED_HEAD sentinel');
+
 	# Rebase state detection must use the actual git dir from a subdirectory
 	# and from a linked worktree, not assume a .git directory in the CWD.
 	make_path("$rebase/subdir");

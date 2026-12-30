@@ -312,18 +312,38 @@ sub get_git_info {
 		$ret->{'rebasing'} = 1;
 	}
 
-	# During a rebase porcelain v2 reports a detached HEAD. The rebase-merge
-	# backend records the branch being rebased in head-name, so use that instead.
-	if ($gitdir && $ret->{'rebasing'} && $ret->{'branch'} eq 'DETACHED_HEAD' && -f "$gitdir/rebase-merge/head-name") {
-		if (open(my $fh, '<', "$gitdir/rebase-merge/head-name")) {
+	# During a rebase porcelain v2 reports a detached HEAD. Both backends
+	# (rebase-merge, and rebase-apply for `git rebase --apply`) record the
+	# branch being rebased in head-name, so use that instead when there is one.
+	if ($gitdir && $ret->{'rebasing'} && $ret->{'branch'} eq 'DETACHED_HEAD') {
+		for my $head_name_file ("$gitdir/rebase-merge/head-name", "$gitdir/rebase-apply/head-name") {
+			if (!-f $head_name_file) {
+				next;
+			}
+
+			my $fh;
+			if (!open($fh, '<', $head_name_file)) {
+				next;
+			}
+
 			my $head_name = <$fh>;
 			close($fh);
+			if (!defined($head_name)) {
+				next;
+			}
 
 			chomp($head_name);
 			$head_name =~ s{^refs/heads/}{};
 			# Same raw-byte situation as the status output above
-			$head_name = decode('UTF-8', $head_name);
-			$ret->{'branch'} = sanitize_for_terminal($head_name);
+			$head_name = sanitize_for_terminal(decode('UTF-8', $head_name));
+
+			# When the rebase started from a detached HEAD both backends
+			# write the literal "detached HEAD": keep the DETACHED_HEAD
+			# sentinel (and ignore an empty file) instead of leaking that.
+			if (length($head_name) && $head_name ne 'detached HEAD') {
+				$ret->{'branch'} = $head_name;
+			}
+			last;
 		}
 	}
 
