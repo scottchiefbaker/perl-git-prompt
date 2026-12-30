@@ -12,8 +12,15 @@ my $script = abs_path(File::Spec->catfile(
 	(File::Spec->splitpath(abs_path(__FILE__)))[1], '..', 'git-prompt.pl'
 ));
 
-# Load the script without running main()
-require $script;
+# Load the script without running main(). $use_color is frozen at require
+# time from $ENV{NO_COLOR}, so scrub it first (scoped, so the ambient env is
+# restored for the subprocess tests below) or the color() tests depend on
+# whatever NO_COLOR the test runner happened to inherit.
+{
+	local $ENV{NO_COLOR};
+	delete $ENV{NO_COLOR};
+	require $script;
+}
 
 my $orig_cwd = getcwd();
 my $perl     = $^X;
